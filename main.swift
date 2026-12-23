@@ -131,10 +131,12 @@ struct Dati {
     func frazione(_ v: Voce) -> Double? { switch v { case .cpu: return cpu; case .gpu: return gpu; case .ram: return ram / ramTotale; case .scambio: return nil; case .ssd: return 1 - libero / totale } }
     func quantita(_ v: Voce) -> String? { switch v { case .ram: return gbRam(ram); case .scambio: return gbRam(scambio); case .ssd: return gbDisco(totale - libero); default: return nil } }
     /// Quello che si legge nella barra: per l'SSD percentuale e GB si alternano, lo scambio ha solo i GB, le altre solo la percentuale.
-    func inBarra(_ v: Voce, quanto: Bool) -> String { if v != .ram, let q = quantita(v), quanto || v == .scambio { return q }; return frazione(v).map(pct) ?? "–" }
+    /// Quando CPU, GPU o SSD scaldano, la percentuale si alterna con i gradi, colorati.
+    func gradiInBarra(_ v: Voce, quanto: Bool) -> String? { guard quanto, (caldo[v] ?? 0) > 0, let g = gradi[v], g > 0 else { return nil }; return "\(Int(g.rounded()))°" }
+    func inBarra(_ v: Voce, quanto: Bool) -> String { if let g = gradiInBarra(v, quanto: quanto) { return g }; if v != .ram, let q = quantita(v), quanto || v == .scambio { return q }; return frazione(v).map(pct) ?? "–" }
     func aDestra(_ v: Voce) -> String {
         switch v { case .ram: return gbRam(ram).replacingOccurrences(of: " GB", with: "") + " di \(Int((ramTotale / 1_073_741_824).rounded())) GB"
-        case .ssd: return gbDisco(libero) + " liberi"; default: return inBarra(v, quanto: true) } }
+        case .ssd: return gbDisco(libero) + " liberi"; case .scambio: return gbRam(scambio); default: return frazione(v).map(pct) ?? "–" } }
     func nota(_ v: Voce) -> String {
         switch v {
         case .cpu: return attiva.map { "Più attivo: " + $0 } ?? "Più attivo: leggo…"
@@ -324,10 +326,10 @@ func iconaBarra(_ v: Voce, _ d: Dati, quanto: Bool, colore: NSColor? = nil) -> N
     let allerta = d.allerta(v).colore, c = allerta ?? colore ?? .black
     func largo(_ s: String) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: carattere]).width) }
     let massimo = v == .scambio ? "88,8 GB" : v == .ssd ? gbDisco(d.totale) : "100%"
-        let t = d.inBarra(v, quanto: quanto), caldo = d.caldo[v] ?? 0, w = max(largo(massimo), largo(t), v == .scambio ? 0 : largo("100%")), i = caldo > 0 ? iconaCalda(v, c, caldo) : icona(v, latoBarra, c, frecce: d.frecce ? allerta ?? .systemOrange : nil)
+        let t = d.inBarra(v, quanto: quanto), tinta = d.gradiInBarra(v, quanto: quanto) == nil ? c : (d.caldo[v] ?? 0) >= 2 ? .systemRed : .systemOrange, w = max(largo(massimo), largo(t), v == .scambio ? 0 : largo("100%"), v == .scambio || v == .ram ? 0 : largo("100°")), i = icona(v, latoBarra, c, frecce: d.frecce ? allerta ?? .systemOrange : nil)
     let img = NSImage(size: NSSize(width: latoBarra + 5 + w, height: 22), flipped: false) { _ in
         i.draw(in: NSRect(x: 0, y: (22 - i.size.height) / 2, width: i.size.width, height: i.size.height))
-        let a = NSAttributedString(string: t, attributes: [.font: carattere, .foregroundColor: c]); a.draw(at: NSPoint(x: latoBarra + 5, y: (22 - a.size().height) / 2)); return true
+        let a = NSAttributedString(string: t, attributes: [.font: carattere, .foregroundColor: tinta]); a.draw(at: NSPoint(x: latoBarra + 5, y: (22 - a.size().height) / 2)); return true
     }
     img.isTemplate = allerta == nil && colore == nil; return img
 }
@@ -505,7 +507,11 @@ if args.count >= 2, args[1] == "--piu-alto" {
     h.sotto = [.cpu]; h.cpu = 0.97; passa(24, 25); ok("CPU sotto sforzo: davanti alla GPU appena calda", c.voce == .cpu)
     h.caldo = [.gpu: 2]; h.gradi[.gpu] = 101; passa(26, 27); ok("GPU molto calda: davanti a tutto", c.voce == .gpu)
     h.caldo = [:]; h.sotto = []; h.cpu = 0.4; h.libero = 50; passa(28, 34); ok("tutto fresco: torna la più usata, RAM", c.voce == .ram)
-    let l = Set([Voce.cpu, .gpu, .ram].flatMap { v in [true, false].map { iconaBarra(v, d, quanto: $0).size.width } }); ok("stessa larghezza per CPU, GPU e RAM: \(l)", l.count == 1); ok("RAM solo in percentuale", d.inBarra(.ram, quanto: true) == "65%" && d.aDestra(.ram).contains("GB")); exit(0)
+    let l = Set([Voce.cpu, .gpu, .ram].flatMap { v in [true, false].map { iconaBarra(v, d, quanto: $0).size.width } }); ok("stessa larghezza per CPU, GPU e RAM: \(l)", l.count == 1); 
+    var y = Dati(); y.cpu = 0.78; y.gradi = [.cpu: 92.4]; ok("CPU fresca: solo percentuale", y.inBarra(.cpu, quanto: true) == "78%"); y.caldo = [.cpu: 1]
+    ok("CPU calda: 78% e 92° si alternano, nel menu resta 78%", y.inBarra(.cpu, quanto: false) == "78%" && y.inBarra(.cpu, quanto: true) == "92°" && y.aDestra(.cpu) == "78%")
+    let lc = Set([(Float(85), true), (104, true), (104, false)].map { g, q -> CGFloat in y.gradi[.cpu] = g; return iconaBarra(.cpu, y, quanto: q).size.width }); ok("con i gradi la larghezza non cambia: \(lc)", lc.count == 1)
+    ok("RAM solo in percentuale", d.inBarra(.ram, quanto: true) == "65%" && d.aDestra(.ram).contains("GB")); exit(0)
 }
 if args.count >= 2, args[1] == "--soglie" {
     func ok(_ n: String, _ b: Bool) { print(b ? "OK " : "ERR", n) }
@@ -526,7 +532,7 @@ if args.count >= 2, args[1] == "--soglie" {
 }
 if args.count >= 3, args[1] == "--anteprima" {
     _ = NSApplication.shared; let l = Lettore(); l.leggi(.cpu, tutto: true); Thread.sleep(forTimeInterval: 1); l.leggi(.cpu, tutto: true)
-    if args.count > 3, args[3].hasPrefix("caldo") { let n = args[3] == "caldo2" ? 2 : 1; l.d.caldo = [.cpu: n, .gpu: n, .ssd: n] }
+    if args.count > 3, args[3].hasPrefix("caldo") { let n = args[3] == "caldo2" ? 2 : 1; l.d.caldo = [.cpu: n, .gpu: n, .ssd: n]; l.d.gradi = n == 2 ? [.cpu: 103, .gpu: 101, .ssd: 72] : [.cpu: 92, .gpu: 88, .ssd: 63] }
     else if args.count > 3, args[3] == "scambio" { l.d.fuori = 30e6; l.d.dentro = 4e6; l.d.frecce = true }
     else if args.count > 3 { l.d.frecce = true; l.d.cpu = 0.97; l.d.gpu = 0.99; l.d.pressione = 4; l.d.ram = 22.6 * 1_073_741_824; l.d.fuori = 420e6; l.d.dentro = 90e6; l.d.libero = 18e9; l.d.attiva = "Final Cut Pro · 71%"; l.d.sotto = [.cpu, .gpu, .scambio] }      // tutto sotto sforzo
     let W: CGFloat = 660, alto = Voce.allCases.reduce(0) { $0 + Riga.alta($1) }, H = alto + 260
