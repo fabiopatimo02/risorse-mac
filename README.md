@@ -6,7 +6,7 @@
 
 **CPU, GPU, RAM, scambio e SSD nella barra dei menu del Mac: una voce a scelta nella barra, tutte nel menu.**
 
-![Versione](https://img.shields.io/badge/versione-1.1-0D8C9E)
+![Versione](https://img.shields.io/badge/versione-1.2-0D8C9E)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-AppKit-F05138?logo=swift&logoColor=white)
 ![Dipendenze](https://img.shields.io/badge/dipendenze-nessuna-2ea44f)
@@ -26,6 +26,7 @@
 | 🏁 **La più usata o la più calda** | Se accendi l'opzione, la voce da mostrare si sceglie da sola. |
 | 🔁 **Scambio RAM e SSD** | Quando la RAM usa l'SSD come memoria, sotto l'icona compare una doppia freccia, quasi in tempo reale. |
 | 🌡️ **Calore** | Quando CPU, GPU o SSD scaldano, la percentuale si alterna con i gradi: arancioni, poi rossi. Nel menu, tre ondine sopra l'icona. |
+| 🍃 **CPU e GPU frenate** | Un simbolino nell'angolo dell'icona: foglia col risparmio energetico, solo mentre la componente lavora sul serio; freccia in giù se è il calore a frenare il Mac. |
 | 🔴 **Allerta** | Icona e numero diventano rossi quando il valore rallenta davvero il Mac. |
 | 🪶 **Leggero** | Meno dell'1% di un core sul Mac di prova; si ferma a schermo spento e rallenta a batteria. |
 
@@ -45,6 +46,8 @@
 | Doppia freccia sotto la RAM | **Scambio in corso** (da 1 MB al secondo) |
 | Gradi arancioni (`92°`) | **Caldo**: CPU e GPU da 85 °C, SSD da 60 °C |
 | Gradi rossi (`103°`) | **Molto caldo**: CPU e GPU da 100 °C, SSD da 70 °C |
+| Foglia verde su CPU o GPU | **Risparmio energetico** attivo e componente sopra il 40% per almeno 8 secondi; sparisce sotto il 25% |
+| Freccia in giù arancione o rossa | macOS dice che il **calore** sta frenando il Mac: arancione serio, rosso critico |
 | Tutto rosso | CPU, GPU o scambio al limite per almeno 8 secondi, RAM in forte pressione, SSD con meno del 5% libero |
 
 Con la scelta automatica passa davanti, nell'ordine: una voce molto calda, una al limite, una calda, l'SSD quasi pieno, la più usata.
@@ -97,6 +100,7 @@ APP="$HOME/Applications/Risorse Mac.app/Contents/MacOS/RisorseMac"
 
 | Versione | Data | Cosa è arrivato |
 |---|---|---|
+| **1.2** | 25/12/2026 | Foglia e freccia in giù su CPU e GPU quando il risparmio energetico o il calore le frenano |
 | **1.1** | 23/12/2026 | Nella barra il calore si legge in gradi, alternati alla percentuale, al posto delle ondine |
 | **1.0** | 23/12/2026 | Prima versione: cinque voci, frecce dello scambio, ondine del calore, scelta automatica |
 

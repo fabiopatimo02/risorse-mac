@@ -122,7 +122,31 @@ func livelloCaldo(_ v: Voce, _ gradi: Float, prima: Int) -> Int {
     return gradi >= s.0 || (prima >= 1 && gradi > s.0 - 3) ? 1 : 0
 }
 
+/// Il Mac sta frenando il chip? Lo dice macOS stesso (di quanto, no). Riguarda CPU e GPU: RAM e SSD non rallentano per questo.
+enum Freno: Int { case no, risparmio, calore, grave
+    static var adesso: Freno {
+        if let p = UserDefaults.standard.object(forKey: "provaFreno") as? Int { return Freno(rawValue: p) ?? .no }
+        let i = ProcessInfo.processInfo; return da(i.thermalState, risparmio: i.isLowPowerModeEnabled)
+    }
+    static func da(_ t: ProcessInfo.ThermalState, risparmio: Bool) -> Freno { t == .critical ? .grave : t == .serious ? .calore : risparmio ? .risparmio : .no }
+    var colore: NSColor { self == .risparmio ? .systemGreen : self == .calore ? .systemOrange : .systemRed }
+    var testo: String { switch self { case .no: return ""; case .risparmio: return "risparmio energetico"; case .calore: return "frenata dal calore"; case .grave: return "molto frenata dal calore" } }
+    /// Il simbolino nell'angolo in basso a destra dell'icona, con un piccolo stacco trasparente intorno.
+    func timbra(_ centro: NSPoint, _ lato: CGFloat) {
+        guard self != .no else { return }
+        let n = self == .risparmio ? "leaf.fill" : "arrow.down", b = bordo(n), i = simbolo(n, 40, colore, self == .risparmio ? .medium : .heavy)
+        let k = lato / max(b.width * i.size.width, b.height * i.size.height), w = i.size.width * k, h = i.size.height * k
+        let q = NSRect(x: centro.x - (b.minX + b.width / 2) * w, y: centro.y - (b.minY + b.height / 2) * h, width: w, height: h)
+        for a in stride(from: 0.0, to: 2 * Double.pi, by: .pi / 6) { i.draw(in: q.offsetBy(dx: CGFloat(cos(a)) * 1.1, dy: CGFloat(sin(a)) * 1.1), from: .zero, operation: .destinationOut, fraction: 1) }
+        i.draw(in: q, from: .zero, operation: .sourceOver, fraction: 1)
+    }
+}
+
 struct Dati {
+    var chip = Freno.no
+    var pesanti: Set<Voce> = []      // CPU e GPU che lavorano sul serio
+    /// La foglia solo sotto carico: con le cose leggere il risparmio energetico non toglie niente. Il calore si segnala sempre.
+    func freno(_ v: Voce) -> Freno { v != .cpu && v != .gpu || chip == .risparmio && !pesanti.contains(v) ? .no : chip }
     var caldo: [Voce: Int] = [:], gradi: [Voce: Float] = [:]      // CPU, GPU e SSD; la RAM non ha un sensore affidabile
     var sotto: Set<Voce> = []      // voci sotto sforzo da un po': numeri rossi
     var frecce = false             // scambio in corso in questo momento: frecce sotto al banco di RAM
@@ -202,11 +226,14 @@ final class Lettore {
     }
     /// CPU oltre il 90%, GPU oltre il 95%, scambio oltre 100 MB/s.
     var sforzi: [Voce: Sforzo] = [.cpu: Sforzo(su: 0.9, giu: 0.8), .gpu: Sforzo(su: 0.95, giu: 0.85), .scambio: Sforzo(su: 100e6, giu: 50e6)]
+    /// Lavoro pesante: oltre il 40% per 8 secondi, finché non scende sotto il 25%.
+    var carichi: [Voce: Sforzo] = [.cpu: Sforzo(su: 0.4, giu: 0.25), .gpu: Sforzo(su: 0.4, giu: 0.25)]
     var d = Dati(), primaCpu = tacche(), alle = ProcessInfo.processInfo.systemUptime
     var primaMem: (Double, Double, Double)?, primaSSD: (Double, Double, Double)?, primaApp: ([String: Double], Double)?
     /// `tutto` = menu aperto. A menu chiuso si legge solo la voce scelta, o tutte (senza le app) se si mostra la più alta.
     func leggi(_ v: Voce, tutto: Bool, confronto: Bool = false) {
         let ora = ProcessInfo.processInfo.systemUptime
+        d.chip = .adesso
         if tutto || confronto || v == .cpu {
             let c = tacche(), n = c.tutte &- primaCpu.tutte
             if n > 0 { d.cpu = Double(c.attive &- primaCpu.attive) / Double(n) }; primaCpu = c
@@ -218,9 +245,10 @@ final class Lettore {
             primaMem = (m.versoSSD, m.versoRAM, ora)
         }
         for x in Voce.allCases where tutto || confronto || v == x { guardaCaldo(x, ora) }
-        if tutto || confronto || v == .cpu { sforzi[.cpu]!.segna(d.cpu, ora) }
-        if tutto || confronto || v == .gpu { sforzi[.gpu]!.segna(d.gpu, ora) }
+        if tutto || confronto || v == .cpu { sforzi[.cpu]!.segna(d.cpu, ora); carichi[.cpu]!.segna(d.cpu, ora) }
+        if tutto || confronto || v == .gpu { sforzi[.gpu]!.segna(d.gpu, ora); carichi[.gpu]!.segna(d.gpu, ora) }
         if tutto || confronto || v == .ram || v == .scambio { sforzi[.scambio]!.segna(d.fuori.map { $0 + (d.dentro ?? 0) }, ora) }
+        d.pesanti = Set(carichi.filter { $0.value.rosso }.keys)
         d.sotto = Set(sforzi.filter { $0.value.rosso }.keys)
         if tutto || confronto || v == .ssd { let s = spazio(); d.libero = s.libero; d.totale = s.totale }
         if tutto {
@@ -241,8 +269,8 @@ final class Lettore {
 
 // MARK: - Disegno
 
-func simbolo(_ n: String, _ dim: CGFloat, _ c: NSColor) -> NSImage {
-    NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: dim, weight: .medium).applying(.init(paletteColors: [c]))) ?? NSImage()
+func simbolo(_ n: String, _ dim: CGFloat, _ c: NSColor, _ peso: NSFont.Weight = .medium) -> NSImage {
+    NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: dim, weight: peso).applying(.init(paletteColors: [c]))) ?? NSImage()
 }
 /// I simboli di Apple hanno larghezze e margini diversi: misuro il disegno vero, senza bordi vuoti, così risultano tutti larghi uguali.
 var bordi: [String: NSRect] = [:]      // in frazioni dell'immagine, misurati una volta sola
@@ -329,6 +357,7 @@ func iconaBarra(_ v: Voce, _ d: Dati, quanto: Bool, colore: NSColor? = nil) -> N
         let t = d.inBarra(v, quanto: quanto), tinta = d.gradiInBarra(v, quanto: quanto) == nil ? c : (d.caldo[v] ?? 0) >= 2 ? .systemRed : .systemOrange, w = max(largo(massimo), largo(t), v == .scambio ? 0 : largo("100%"), v == .scambio || v == .ram ? 0 : largo("100°")), i = icona(v, latoBarra, c, frecce: d.frecce ? allerta ?? .systemOrange : nil)
     let img = NSImage(size: NSSize(width: latoBarra + 5 + w, height: 22), flipped: false) { _ in
         i.draw(in: NSRect(x: 0, y: (22 - i.size.height) / 2, width: i.size.width, height: i.size.height))
+        d.freno(v).timbra(NSPoint(x: latoBarra - 1.6, y: 5.2), 8.4)
         let a = NSAttributedString(string: t, attributes: [.font: carattere, .foregroundColor: tinta]); a.draw(at: NSPoint(x: latoBarra + 5, y: (22 - a.size().height) / 2)); return true
     }
     img.isTemplate = allerta == nil && colore == nil; return img
@@ -355,13 +384,17 @@ final class Riga: NSView {
     override func draw(_ r: NSRect) {
         if sopra { NSColor.labelColor.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 6, yRadius: 6).fill() }
         let c = dati.allerta(voce).colore, forte = NSColor.labelColor, x: CGFloat = 46, fine = bounds.width - 16
-        let caldo = dati.caldo[voce] ?? 0, i = caldo > 0 ? iconaCalda(voce, c ?? forte, caldo) : icona(voce, latoMenu, c ?? forte, frecce: dati.frecce ? c ?? .systemOrange : nil)
+        let caldo = dati.caldo[voce] ?? 0; var i = caldo > 0 ? iconaCalda(voce, c ?? forte, caldo) : icona(voce, latoMenu, c ?? forte, frecce: dati.frecce ? c ?? .systemOrange : nil)
         if caldo > 0 { i.size = NSSize(width: latoMenu, height: 22 * latoMenu / 16) }
+        let freno = dati.freno(voce)
+        if freno != .no { let sotto = i; i = NSImage(size: NSSize(width: 26, height: i.size.height), flipped: false) { q in
+            sotto.draw(in: NSRect(x: 13 - sotto.size.width / 2, y: 0, width: sotto.size.width, height: sotto.size.height)); freno.timbra(NSPoint(x: 21, y: q.midY - 6), 9); return true } }
         let f = NSFont.menuFont(ofSize: 13)
         let centro = 8 + f.ascender - f.capHeight / 2      // il centro delle lettere maiuscole e delle cifre: icona e spunta stanno lì
         i.draw(in: NSRect(x: 26 - i.size.width / 2, y: centro - i.size.height / 2, width: i.size.width, height: i.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         let n = NSAttributedString(string: voce.nome, attributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: forte]); n.draw(at: NSPoint(x: x, y: 8))
         if scelta { let s = simbolo("checkmark", 10, .controlAccentColor); s.draw(in: NSRect(x: x + n.size().width + 7, y: centro - s.size.height / 2, width: s.size.width, height: s.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
+        if freno != .no { let t = NSAttributedString(string: freno.testo, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: freno.colore]); t.draw(at: NSPoint(x: x + n.size().width + (scelta ? 24 : 9), y: 9.5)) }
         let d = NSAttributedString(string: dati.aDestra(voce), attributes: [.font: carattereMenu, .foregroundColor: c ?? forte]); d.draw(at: NSPoint(x: fine - d.size().width, y: 8))
         var y: CGFloat = 27
         if voce != .scambio {
@@ -432,6 +465,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.timer?.invalidate(); self?.timer = nil; self?.rapido?.invalidate(); self?.rapido = nil }
         nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.avvia() }
+        for n in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {      // si vede subito, senza aspettare il giro
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.giro() }
+        }
         giro(); avvia()
     }
     /// Ogni 2 s, 4 a batteria, 1 col menu aperto; a schermo spento niente.
@@ -456,13 +492,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let v = mostrata
         if aperto { opzione.accesa = automatica; for r in righe { r.dati = lettore.d; if r.scelta != (r.voce == v) { r.scelta = r.voce == v } } }
         let d = lettore.d, quanto = Int(Date().timeIntervalSince1970 / 4) % 2 == 1      // 4 secondi a testa
-        let caldo = d.caldo[v] ?? 0, conFrecce = (caldo > 0 || (v == .ram && d.frecce)) && d.allerta(v) == .no      // icona a due colori: il bianco o nero lo scelgo io
-        let k = "\(caldo)\(v == .ram && d.frecce)\(conFrecce ? item.button?.effectiveAppearance.name.rawValue ?? "" : "")|\(automatica)|\(v)|\(d.inBarra(v, quanto: quanto))|\(d.allerta(v))"
+        let caldo = d.caldo[v] ?? 0, conFrecce = (caldo > 0 || d.freno(v) != .no || (v == .ram && d.frecce)) && d.allerta(v) == .no      // icona a due colori: il bianco o nero lo scelgo io
+        let k = "\(d.freno(v).rawValue)\(caldo)\(v == .ram && d.frecce)\(conFrecce ? item.button?.effectiveAppearance.name.rawValue ?? "" : "")|\(automatica)|\(v)|\(d.inBarra(v, quanto: quanto))|\(d.allerta(v))"
         guard k != chiave, let b = item.button else { return }
         var colore: NSColor?
         if conFrecce { b.effectiveAppearance.performAsCurrentDrawingAppearance { colore = NSColor(cgColor: NSColor.labelColor.cgColor) } }
         chiave = k; b.image = iconaBarra(v, d, quanto: quanto, colore: colore)
-        let t = v.nome + ": " + [d.frazione(v).map(pct), d.quantita(v)].compactMap { $0 }.joined(separator: " · "); b.toolTip = t; b.setAccessibilityLabel(t)
+        let t = v.nome + ": " + [d.frazione(v).map(pct), d.quantita(v)].compactMap { $0 }.joined(separator: " · ") + (d.freno(v) == .no ? "" : "\n" + d.freno(v).testo.prefix(1).uppercased() + d.freno(v).testo.dropFirst()); b.toolTip = t; b.setAccessibilityLabel(t)
     }
     func scegli(_ v: Voce) { voce = v; automatica = false; giro() }      // chi clicca una voce vuole quella
     func menuWillOpen(_ m: NSMenu) {
@@ -486,6 +522,7 @@ if args.count >= 2, args[1] == "--dati" {      // prova: due letture a 2 secondi
     for v in Voce.allCases { print(v.nome, "|", l.d.inBarra(v, quanto: false), "|", l.d.inBarra(v, quanto: true), "|", l.d.aDestra(v), "|", l.d.nota(v), "|", l.d.allerta(v)) }
     print(l.d.gradi.map { "\($0.key) \($0.value) °C, livello \(l.d.caldo[$0.key] ?? 0)" }.joined(separator: " | "))
     for q in 0..<3 { let a = Date(); _ = temperatura(Int32(q)); print(String(format: "sensori %d: %.1f ms", q, Date().timeIntervalSince(a) * 1000)) }
+    if args.contains("carico") { for _ in 0..<10 { Thread.sleep(forTimeInterval: 1); l.leggi(.cpu, tutto: false, confronto: true) }; print("carico: CPU", l.d.cpu.map(pct) ?? "-", "· foglia su:", Voce.allCases.filter { l.d.freno($0) == .risparmio }.map { $0.nome }) }
     print(String(format: "lettura completa: %.1f ms", ms)); exit(0)
 }
 if args.count >= 2, args[1] == "--piu-alto" {
@@ -522,6 +559,11 @@ if args.count >= 2, args[1] == "--soglie" {
     var d = Dati(); d.libero = 20; d.totale = 100; ok("SSD 20% libero: normale", d.allerta(.ssd) == .no); d.libero = 7; ok("SSD 7%: arancione", d.allerta(.ssd) == .occhio); d.libero = 4; ok("SSD 4%: rosso", d.allerta(.ssd) == .grave)
     ok("RAM normale", d.allerta(.ram) == .no); d.pressione = 2; ok("RAM pressione alta: arancione", d.allerta(.ram) == .occhio); d.sotto = [.scambio]; ok("e scambio forte: rossa", d.allerta(.ram) == .grave && d.allerta(.scambio) == .grave)
     d.pressione = 1; ok("scambio forte anche con pressione normale: RAM rossa", d.allerta(.ram) == .grave)
+    ok("freno: a posto, caldo leggero, serio, critico", [ProcessInfo.ThermalState.nominal, .fair, .serious, .critical].map { Freno.da($0, risparmio: false) } == [.no, .no, .calore, .grave])
+    ok("freno: risparmio, e il calore vince", Freno.da(.nominal, risparmio: true) == .risparmio && Freno.da(.serious, risparmio: true) == .calore)
+    var z = Dati(); z.cpu = 0.5; z.gpu = 0.5; let largo = iconaBarra(.cpu, z, quanto: false).size.width; z.chip = .calore
+    ok("freno: solo su CPU e GPU, senza cambiare larghezza", Voce.allCases.filter { z.freno($0) != .no } == [.cpu, .gpu] && iconaBarra(.cpu, z, quanto: false).size.width == largo)
+    z.chip = .risparmio; ok("foglia: Mac tranquillo, niente", z.freno(.cpu) == .no && z.freno(.gpu) == .no); z.pesanti = [.gpu]; ok("foglia: solo su quella che lavora", z.freno(.gpu) == .risparmio && z.freno(.cpu) == .no)
     let l = Lettore(); var byte = 0.0, tempi: [String] = []
     for k in 0..<20 { let ora = Double(k) * 0.5; if k > 4 && k <= 10 { byte += 5e6 }; if l.guardaScambio(ora, byte: byte) { tempi.append("\(ora) \(l.d.frecce)") } }      // scambio vero da 2 a 5 secondi
     ok("frecce entro mezzo secondo dall'inizio e un secondo dalla fine: \(tempi)", tempi == ["2.5 true", "6.0 false"])
@@ -532,7 +574,8 @@ if args.count >= 2, args[1] == "--soglie" {
 }
 if args.count >= 3, args[1] == "--anteprima" {
     _ = NSApplication.shared; let l = Lettore(); l.leggi(.cpu, tutto: true); Thread.sleep(forTimeInterval: 1); l.leggi(.cpu, tutto: true)
-    if args.count > 3, args[3].hasPrefix("caldo") { let n = args[3] == "caldo2" ? 2 : 1; l.d.caldo = [.cpu: n, .gpu: n, .ssd: n]; l.d.gradi = n == 2 ? [.cpu: 103, .gpu: 101, .ssd: 72] : [.cpu: 92, .gpu: 88, .ssd: 63] }
+    if args.count > 3, let q = args.last, q.hasPrefix("freno") { l.d.chip = Freno(rawValue: Int(q.dropFirst(5)) ?? 1) ?? .no; l.d.pesanti = [.cpu, .gpu]; if q != "freno1" { l.d.caldo = [.cpu: 2, .gpu: 1]; l.d.gradi = [.cpu: 103, .gpu: 92] } }
+    else if args.count > 3, args[3].hasPrefix("caldo") { let n = args[3] == "caldo2" ? 2 : 1; l.d.caldo = [.cpu: n, .gpu: n, .ssd: n]; l.d.gradi = n == 2 ? [.cpu: 103, .gpu: 101, .ssd: 72] : [.cpu: 92, .gpu: 88, .ssd: 63] }
     else if args.count > 3, args[3] == "scambio" { l.d.fuori = 30e6; l.d.dentro = 4e6; l.d.frecce = true }
     else if args.count > 3 { l.d.frecce = true; l.d.cpu = 0.97; l.d.gpu = 0.99; l.d.pressione = 4; l.d.ram = 22.6 * 1_073_741_824; l.d.fuori = 420e6; l.d.dentro = 90e6; l.d.libero = 18e9; l.d.attiva = "Final Cut Pro · 71%"; l.d.sotto = [.cpu, .gpu, .scambio] }      // tutto sotto sforzo
     let W: CGFloat = 660, alto = Voce.allCases.reduce(0) { $0 + Riga.alta($1) }, H = alto + 260
