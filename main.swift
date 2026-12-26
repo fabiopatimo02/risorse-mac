@@ -154,10 +154,12 @@ struct Dati {
     var scambia: Bool { (fuori ?? 0) + (dentro ?? 0) >= 1e6 }
     func frazione(_ v: Voce) -> Double? { switch v { case .cpu: return cpu; case .gpu: return gpu; case .ram: return ram / ramTotale; case .scambio: return nil; case .ssd: return 1 - libero / totale } }
     func quantita(_ v: Voce) -> String? { switch v { case .ram: return gbRam(ram); case .scambio: return gbRam(scambio); case .ssd: return gbDisco(totale - libero); default: return nil } }
-    /// Quello che si legge nella barra: per l'SSD percentuale e GB si alternano, lo scambio ha solo i GB, le altre solo la percentuale.
+    /// L'SSD nella barra dice quanto sta lavorando (legge + scrive). Lo spazio libero si legge solo nel menu.
+    var lavoroSSD: Double? { legge.flatMap { l in scrive.map { l + $0 } } }
+    /// Quello che si legge nella barra: per l'SSD la velocità, per lo scambio i GB, per le altre la percentuale.
     /// Quando CPU, GPU o SSD scaldano, la percentuale si alterna con i gradi, colorati.
     func gradiInBarra(_ v: Voce, quanto: Bool) -> String? { guard quanto, (caldo[v] ?? 0) > 0, let g = gradi[v], g > 0 else { return nil }; return "\(Int(g.rounded()))°" }
-    func inBarra(_ v: Voce, quanto: Bool) -> String { if let g = gradiInBarra(v, quanto: quanto) { return g }; if v != .ram, let q = quantita(v), quanto || v == .scambio { return q }; return frazione(v).map(pct) ?? "–" }
+    func inBarra(_ v: Voce, quanto: Bool) -> String { if let g = gradiInBarra(v, quanto: quanto) { return g }; if v == .ssd { return lavoroSSD.map(veloce) ?? "–" }; if v != .ram, let q = quantita(v), quanto || v == .scambio { return q }; return frazione(v).map(pct) ?? "–" }
     func aDestra(_ v: Voce) -> String {
         switch v { case .ram: return gbRam(ram).replacingOccurrences(of: " GB", with: "") + " di \(Int((ramTotale / 1_073_741_824).rounded())) GB"
         case .ssd: return gbDisco(libero) + " liberi"; case .scambio: return gbRam(scambio); default: return frazione(v).map(pct) ?? "–" } }
@@ -177,24 +179,26 @@ struct Dati {
         if sotto.contains(v) { return .grave }
         switch v { case .ram: return pressione >= 4 || sotto.contains(.scambio) ? .grave : pressione >= 2 ? .occhio : .no
         case .scambio: return frecce ? .occhio : .no
-        case .ssd: return libero / totale < 0.05 ? .grave : libero / totale < 0.1 ? .occhio : .no
         default: return .no } }
+    /// Nel menu l'SSD si colora anche quando lo spazio sta finendo.
+    func allertaMenu(_ v: Voce) -> Allerta { v != .ssd ? allerta(v) : libero / totale < 0.05 ? .grave : libero / totale < 0.1 ? .occhio : .no }
 }
 
 /// "Mostra la più usata o la più calda": sceglie da sola la voce da mettere nella barra.
-/// Vince la più usata tra CPU, GPU e RAM; se CPU, GPU o SSD scaldano, la più calda. Lo scambio entra solo in rosso.
+/// Vince la più usata tra CPU, GPU e RAM, o l'SSD quando legge e scrive tanto da un po'; se CPU, GPU o SSD scaldano, la più calda. Lo scambio entra solo in rosso.
 /// Si cambia solo se un'altra voce supera quella mostrata di 5 punti per 4 secondi, così l'icona non balla.
 struct PiuAlto {
     var voce = Voce.ram, sfida: Voce?, dal = 0.0
-    /// Chi vince, dalla fascia più bassa: 0 = quanto è usata, 10 = SSD quasi pieno, 20 = calda, 30 = sotto sforzo (rossa), 40 = molto calda.
+    /// Chi vince, dalla fascia più bassa: 0 = quanto è usata, 20 = calda, 30 = sotto sforzo (rossa), 40 = molto calda.
     /// Tra due voci calde vince quella più oltre la sua soglia; 3 gradi di differenza valgono 0,05, così CPU e GPU non si danno il cambio di continuo.
     static func livello(_ v: Voce, _ d: Dati) -> Double? {
         let c = d.caldo[v] ?? 0, s: (Double, Double) = v == .ssd ? (60, 70) : (85, 100)
         func oltre(_ da: Double) -> Double { min(1, max(0, (Double(d.gradi[v] ?? 0) - da) / 60)) }
         if c >= 2 { return 40 + oltre(s.1) }
-        if d.allerta(v) == .grave { return (v == .ssd ? 10 : 30) + (d.frazione(v) ?? 1) }
+        if d.allerta(v) == .grave { return 30 + (d.frazione(v) ?? 1) }
         if c == 1 { return 20 + oltre(s.0) }
-        return v == .scambio || v == .ssd ? nil : d.frazione(v)
+        if v == .ssd { return d.pesanti.contains(.ssd) ? 1.2 : nil }      // sopra anche a una CPU al 100% non ancora rossa
+        return v == .scambio ? nil : d.frazione(v)
     }
     mutating func scegli(_ d: Dati, _ ora: Double) -> Voce {
         guard let m = Voce.allCases.compactMap({ v in Self.livello(v, d).map { (v, $0) } }).max(by: { $0.1 < $1.1 }), m.0 != voce else { sfida = nil; return voce }
@@ -227,7 +231,7 @@ final class Lettore {
     /// CPU oltre il 90%, GPU oltre il 95%, scambio oltre 100 MB/s.
     var sforzi: [Voce: Sforzo] = [.cpu: Sforzo(su: 0.9, giu: 0.8), .gpu: Sforzo(su: 0.95, giu: 0.85), .scambio: Sforzo(su: 100e6, giu: 50e6)]
     /// Lavoro pesante: oltre il 40% per 8 secondi, finché non scende sotto il 25%.
-    var carichi: [Voce: Sforzo] = [.cpu: Sforzo(su: 0.4, giu: 0.25), .gpu: Sforzo(su: 0.4, giu: 0.25)]
+    var carichi: [Voce: Sforzo] = [.cpu: Sforzo(su: 0.4, giu: 0.25), .gpu: Sforzo(su: 0.4, giu: 0.25), .ssd: Sforzo(su: 500e6, giu: 200e6)]      // SSD: oltre 500 MB/s
     var d = Dati(), primaCpu = tacche(), alle = ProcessInfo.processInfo.systemUptime
     var primaMem: (Double, Double, Double)?, primaSSD: (Double, Double, Double)?, primaApp: ([String: Double], Double)?
     /// `tutto` = menu aperto. A menu chiuso si legge solo la voce scelta, o tutte (senza le app) se si mostra la più alta.
@@ -248,21 +252,24 @@ final class Lettore {
         if tutto || confronto || v == .cpu { sforzi[.cpu]!.segna(d.cpu, ora); carichi[.cpu]!.segna(d.cpu, ora) }
         if tutto || confronto || v == .gpu { sforzi[.gpu]!.segna(d.gpu, ora); carichi[.gpu]!.segna(d.gpu, ora) }
         if tutto || confronto || v == .ram || v == .scambio { sforzi[.scambio]!.segna(d.fuori.map { $0 + (d.dentro ?? 0) }, ora) }
+        if tutto || confronto || v == .ssd {
+            if let s = passatiSSD() {
+                if let p = primaSSD, ora - p.2 >= 0.3 { d.legge = max(0, s.letti - p.0) / (ora - p.2); d.scrive = max(0, s.scritti - p.1) / (ora - p.2) }
+                if primaSSD == nil || ora - primaSSD!.2 >= 0.3 { primaSSD = (s.letti, s.scritti, ora) }
+            }
+            carichi[.ssd]!.segna(d.lavoroSSD, ora)
+        } else { primaSSD = nil; d.legge = nil; d.scrive = nil }
         d.pesanti = Set(carichi.filter { $0.value.rosso }.keys)
         d.sotto = Set(sforzi.filter { $0.value.rosso }.keys)
         if tutto || confronto || v == .ssd { let s = spazio(); d.libero = s.libero; d.totale = s.totale }
         if tutto {
-            if let s = passatiSSD() {
-                if let p = primaSSD, ora - p.2 >= 0.3 { d.legge = max(0, s.letti - p.0) / (ora - p.2); d.scrive = max(0, s.scritti - p.1) / (ora - p.2) }
-                primaSSD = (s.letti, s.scritti, ora)
-            }
             let u = usoPerApp()
             if let p = primaApp, ora - p.1 >= 0.3, let x = u.map({ ($0.key, $0.value - (p.0[$0.key] ?? $0.value)) }).max(by: { $0.1 < $1.1 }) {
                 let f = x.1 / (ora - p.1) / Double(ProcessInfo.processInfo.activeProcessorCount)
                 d.attiva = f < 0.005 ? "niente di rilevante" : "\(x.0) · \(pct(f))"
             }
             primaApp = (u, ora)
-        } else { primaSSD = nil; primaApp = nil; d.legge = nil; d.scrive = nil; d.attiva = nil }
+        } else { primaApp = nil; d.attiva = nil }
     }
     func sysctl32(_ n: String) -> Int { var v: Int32 = 1, s = 4; return sysctlbyname(n, &v, &s, nil, 0) == 0 ? Int(v) : 1 }
 }
@@ -353,7 +360,7 @@ let carattere = stretto(12, .medium), carattereMenu = stretto(13, .semibold)
 func iconaBarra(_ v: Voce, _ d: Dati, quanto: Bool, colore: NSColor? = nil) -> NSImage {
     let allerta = d.allerta(v).colore, c = allerta ?? colore ?? .black
     func largo(_ s: String) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: carattere]).width) }
-    let massimo = v == .scambio ? "88,8 GB" : v == .ssd ? gbDisco(d.totale) : "100%"
+    let massimo = v == .scambio ? "88,8 GB" : v == .ssd ? "888 MB/s" : "100%"
         let t = d.inBarra(v, quanto: quanto), tinta = d.gradiInBarra(v, quanto: quanto) == nil ? c : (d.caldo[v] ?? 0) >= 2 ? .systemRed : .systemOrange, w = max(largo(massimo), largo(t), v == .scambio ? 0 : largo("100%"), v == .scambio || v == .ram ? 0 : largo("100°")), i = icona(v, latoBarra, c, frecce: d.frecce ? allerta ?? .systemOrange : nil)
     let img = NSImage(size: NSSize(width: latoBarra + 5 + w, height: 22), flipped: false) { _ in
         i.draw(in: NSRect(x: 0, y: (22 - i.size.height) / 2, width: i.size.width, height: i.size.height))
@@ -383,7 +390,7 @@ final class Riga: NSView {
     override func accessibilityPerformPress() -> Bool { scegli(voce); return true }
     override func draw(_ r: NSRect) {
         if sopra { NSColor.labelColor.withAlphaComponent(0.1).setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 6, yRadius: 6).fill() }
-        let c = dati.allerta(voce).colore, forte = NSColor.labelColor, x: CGFloat = 46, fine = bounds.width - 16
+        let c = dati.allertaMenu(voce).colore, forte = NSColor.labelColor, x: CGFloat = 46, fine = bounds.width - 16
         let caldo = dati.caldo[voce] ?? 0; var i = caldo > 0 ? iconaCalda(voce, c ?? forte, caldo) : icona(voce, latoMenu, c ?? forte, frecce: dati.frecce ? c ?? .systemOrange : nil)
         if caldo > 0 { i.size = NSSize(width: latoMenu, height: 22 * latoMenu / 16) }
         let freno = dati.freno(voce)
@@ -416,7 +423,7 @@ final class RigaOpzione: NSView {
     init(_ f: @escaping () -> Void) {
         premi = f; super.init(frame: NSRect(x: 0, y: 0, width: Riga.largo, height: 30))
         autoresizingMask = .width; setAccessibilityElement(true); setAccessibilityRole(.checkBox); setAccessibilityLabel("Mostra la più usata o la più calda")
-        toolTip = "Nella barra compare da sola la voce più usata tra CPU, GPU e RAM.\nSe CPU, GPU o SSD scaldano, passa davanti la più calda.\nLo scambio compare solo in rosso, l'SSD anche quando è quasi pieno."
+        toolTip = "Nella barra compare da sola la voce più usata tra CPU, GPU e RAM.\nSe CPU, GPU o SSD scaldano, passa davanti la più calda.\nLo scambio compare solo in rosso, l'SSD anche quando legge e scrive tanto."
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -498,7 +505,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var colore: NSColor?
         if conFrecce { b.effectiveAppearance.performAsCurrentDrawingAppearance { colore = NSColor(cgColor: NSColor.labelColor.cgColor) } }
         chiave = k; b.image = iconaBarra(v, d, quanto: quanto, colore: colore)
-        let t = v.nome + ": " + [d.frazione(v).map(pct), d.quantita(v)].compactMap { $0 }.joined(separator: " · ") + (d.freno(v) == .no ? "" : "\n" + d.freno(v).testo.prefix(1).uppercased() + d.freno(v).testo.dropFirst()); b.toolTip = t; b.setAccessibilityLabel(t)
+        let t = v == .ssd ? "SSD: " + d.nota(.ssd).prefix(1).lowercased() + d.nota(.ssd).dropFirst() : v.nome + ": " + [d.frazione(v).map(pct), d.quantita(v)].compactMap { $0 }.joined(separator: " · ") + (d.freno(v) == .no ? "" : "\n" + d.freno(v).testo.prefix(1).uppercased() + d.freno(v).testo.dropFirst()); b.toolTip = t; b.setAccessibilityLabel(t)
     }
     func scegli(_ v: Voce) { voce = v; automatica = false; giro() }      // chi clicca una voce vuole quella
     func menuWillOpen(_ m: NSMenu) {
@@ -532,15 +539,16 @@ if args.count >= 2, args[1] == "--piu-alto" {
     d.cpu = 0.68; for t in stride(from: 6.0, to: 30, by: 2) { _ = g.scegli(d, t) }; ok("CPU sopra di soli 3 punti: resta RAM", g.voce == .ram)
     d.cpu = 0.9; _ = g.scegli(d, 30); d.cpu = 0.3; _ = g.scegli(d, 32); _ = g.scegli(d, 34); ok("picco di CPU: resta RAM", g.voce == .ram)
     d.cpu = 0.9; for t in [40.0, 42, 44] { _ = g.scegli(d, t) }; ok("CPU alta 4 s: passa a CPU", g.voce == .cpu)
-    d.libero = 4; _ = g.scegli(d, 46); ok("SSD in rosso: subito davanti", g.voce == .ssd); d.libero = 20; _ = g.scegli(d, 48); ok("SSD a posto: torna la più alta", g.voce == .cpu)
-    d.sotto = [.scambio]; _ = g.scegli(d, 50); ok("scambio in rosso: subito davanti", g.voce == .scambio)
+    d.libero = 4; for t in [46.0, 48, 50] { _ = g.scegli(d, t) }; ok("SSD quasi pieno: non compare nella barra", g.voce == .cpu)
+    d.pesanti = [.ssd]; for t in [52.0, 54, 56] { _ = g.scegli(d, t) }; ok("SSD al lavoro: passa davanti", g.voce == .ssd); d.pesanti = []; _ = g.scegli(d, 58); ok("SSD fermo: torna la più alta", g.voce == .cpu)
+    d.sotto = [.scambio]; _ = g.scegli(d, 60); ok("scambio in rosso: subito davanti", g.voce == .scambio)
     var h = Dati(); h.totale = 100; h.libero = 50; h.cpu = 0.4; h.gpu = 0.3; h.ram = ramTotale * 0.7; var c = PiuAlto(voce: .ram)
     func passa(_ a: Double, _ b: Double) { for t in stride(from: a, to: b, by: 2) { _ = c.scegli(h, t) } }
     h.caldo = [.gpu: 1]; h.gradi = [.gpu: 87, .cpu: 80]; passa(0, 1); ok("GPU calda (87°): subito davanti alla RAM al 70%", c.voce == .gpu)
     h.caldo = [.gpu: 1, .cpu: 1]; h.gradi = [.gpu: 87, .cpu: 88]; passa(2, 12); ok("CPU più calda di 1 solo grado: resta GPU", c.voce == .gpu)
     h.gradi[.cpu] = 94; passa(12, 14); ok("CPU più calda di 7 gradi: aspetta 4 s", c.voce == .gpu); passa(14, 20); ok("poi passa a CPU", c.voce == .cpu)
     h.caldo[.ssd] = 2; h.gradi[.ssd] = 71; passa(20, 21); ok("SSD molto caldo (71°): subito davanti", c.voce == .ssd)
-    h.caldo = [.gpu: 1]; h.libero = 2; passa(22, 23); ok("SSD quasi pieno: non copre la GPU calda", c.voce == .gpu)
+    h.caldo = [.gpu: 1]; h.libero = 2; passa(22, 23); h.pesanti = [.ssd]; passa(23, 24); h.pesanti = []; ok("SSD al lavoro: non copre la GPU calda", c.voce == .gpu)
     h.sotto = [.cpu]; h.cpu = 0.97; passa(24, 25); ok("CPU sotto sforzo: davanti alla GPU appena calda", c.voce == .cpu)
     h.caldo = [.gpu: 2]; h.gradi[.gpu] = 101; passa(26, 27); ok("GPU molto calda: davanti a tutto", c.voce == .gpu)
     h.caldo = [:]; h.sotto = []; h.cpu = 0.4; h.libero = 50; passa(28, 34); ok("tutto fresco: torna la più usata, RAM", c.voce == .ram)
@@ -556,7 +564,9 @@ if args.count >= 2, args[1] == "--soglie" {
     ok("picco di 4 s: normale", !corri([0.2, 0.99, 0.99, 0.3])); ok("alta da 8 s: rossa", corri([0.95, 0.95, 0.95, 0.95, 0.95])); ok("scende all'85%: resta rossa", corri([0.95, 0.95, 0.95, 0.95, 0.95, 0.85]))
     ok("scende al 50%: normale", !corri([0.95, 0.95, 0.95, 0.95, 0.95, 0.5])); ok("sempre all'85%: normale", !corri(Array(repeating: 0.85, count: 20)))
     var s = Sforzo(su: 0.9, giu: 0.8); s.segna(0.95, 0); s.segna(0.95, 60); ok("dopo una pausa riparte da capo", !s.rosso)
-    var d = Dati(); d.libero = 20; d.totale = 100; ok("SSD 20% libero: normale", d.allerta(.ssd) == .no); d.libero = 7; ok("SSD 7%: arancione", d.allerta(.ssd) == .occhio); d.libero = 4; ok("SSD 4%: rosso", d.allerta(.ssd) == .grave)
+    var d = Dati(); d.libero = 20; d.totale = 100; ok("SSD 20% libero: normale", d.allertaMenu(.ssd) == .no); d.libero = 7; ok("SSD 7%: arancione nel menu", d.allertaMenu(.ssd) == .occhio); d.libero = 4; ok("SSD 4%: rosso nel menu, normale nella barra", d.allertaMenu(.ssd) == .grave && d.allerta(.ssd) == .no)
+    d.legge = 300e6; d.scrive = 50e6; ok("SSD: nella barra la velocità, nel menu i GB liberi", d.inBarra(.ssd, quanto: true) == "350 MB/s" && d.inBarra(.ssd, quanto: false) == "350 MB/s" && d.aDestra(.ssd).hasSuffix("liberi"))
+    let ls = Set([0, 9e6, 350e6, 999e6, 7.4e9].map { x -> CGFloat in d.legge = x; d.scrive = 0; return iconaBarra(.ssd, d, quanto: false).size.width }); ok("SSD: larghezza ferma \(ls)", ls.count == 1)
     ok("RAM normale", d.allerta(.ram) == .no); d.pressione = 2; ok("RAM pressione alta: arancione", d.allerta(.ram) == .occhio); d.sotto = [.scambio]; ok("e scambio forte: rossa", d.allerta(.ram) == .grave && d.allerta(.scambio) == .grave)
     d.pressione = 1; ok("scambio forte anche con pressione normale: RAM rossa", d.allerta(.ram) == .grave)
     ok("freno: a posto, caldo leggero, serio, critico", [ProcessInfo.ThermalState.nominal, .fair, .serious, .critical].map { Freno.da($0, risparmio: false) } == [.no, .no, .calore, .grave])
